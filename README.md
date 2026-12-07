@@ -92,7 +92,7 @@ setup_catalogo
 | Regra | O que verifica no dado real | Ação escrita e executada no notebook |
 | :--- | :--- | :--- |
 | **DQ-01 · Integridade da chave** | `series_id`, `observation_date`, `realtime_start` ou `realtime_end` nulos, ou chave `(series_id, observation_date)` duplicada | **Faz o Job falhar (`raise ValueError`)** — viola o contrato de grão da Silver. |
-| **DQ-02 · Feriado / ausência oficial do FRED** | `valor_bruto = '.'` (ocorre na série diária `DEXBZUS` em feriados bancários dos EUA; dado real da API, não erro de carga) | **Permanece na Silver com marcação** (`dq_flag = 'FERIADO_SEM_COTACAO'`, `is_valid_value = false`, `valor = NULL`), mantendo auditoria sem distorcer médias na Gold. |
+| **DQ-02 · Feriado / ausência oficial do FRED** | `valor_bruto = '.'` (encontrado nos dados reais: **323** linhas em `DEXBZUS` por feriados dos EUA e **1** linha em `CPIAUCSL`) | **Permanece na Silver com marcação** (`dq_flag = 'FERIADO_SEM_COTACAO'`, `is_valid_value = false`, `valor = NULL`), mantendo auditoria sem distorcer médias na Gold. |
 | **DQ-03 · Data futura** | `observation_date > current_date()` | **Sai da Silver** (filtrada antes do `MERGE`, com contagem exibida no relatório de DQ). |
 | **DQ-04 · Domínio numérico plausível** | `valor_bruto != '.'` com `valor IS NULL`, ou `valor <= 0` para `DEXBZUS`/`CPIAUCSL`, ou `valor < 0` para `FEDFUNDS` | **Permanece na Silver com marcação** (`dq_flag = 'VALOR_NAO_NUMERICO'` ou `'FORA_DA_FAIXA'`, `is_valid_value = false`), preservando rastreabilidade sem entrar nos cálculos da Gold. |
 
@@ -103,7 +103,69 @@ setup_catalogo
 
 ---
 
-## 5. Como Reproduzir e Executar no Databricks Free Edition
+## 5. Evidências Reais de Execução (Databricks Free Edition)
+
+As métricas abaixo foram extraídas diretamente das duas execuções consecutivas do Job `fred_medallion_job` no Databricks Free Edition (Serverless):
+- **1ª Execução (carga inicial):** Run ID `607468967260374` — `TERMINATED SUCCESS` (todas as 9 tasks).
+- **2ª Execução (prova de idempotência):** Run ID `1008562114132286` — `TERMINATED SUCCESS` (todas as 9 tasks).
+
+### 5.1 Landing e Bronze (Conferência contra a API)
+
+| `series_id` | Intervalo bruto da série | Páginas JSON | `api_reported_count` | Conferido no Volume | Linhas na Bronze |
+| :--- | :--- | :---: | :---: | :---: | :---: |
+| **`DEXBZUS`** | `1995-01-02` a `2026-11-23` | 2 (`limit=5000`) | 8.321 | 8.321 | 8.321 |
+| **`FEDFUNDS`** | `1954-07-01` a `2026-11-01` | 1 (`limit=5000`) | 869 | 869 | 869 |
+| **`CPIAUCSL`** | `1947-01-01` a `2026-10-01` | 1 (`limit=5000`) | 958 | 958 | 958 |
+| **Total** | — | **4 arquivos** | **10.148** | **10.148** | **10.148** |
+
+### 5.2 Silver — Decisão de Escopo (`observation_date >= 1995-01-01`)
+
+| `series_id` | Linhas na Bronze | Descartadas (`< 1995-01-01`) | Mantidas no Escopo |
+| :--- | :---: | :---: | :---: |
+| **`DEXBZUS`** | 8.321 | 0 | 8.321 |
+| **`FEDFUNDS`** | 869 | 486 | 383 |
+| **`CPIAUCSL`** | 958 | 576 | 382 |
+| **Total** | **10.148** | **1.062** | **9.086** |
+
+### 5.3 Silver — Auditoria de Data Quality (sobre as 9.086 linhas no escopo)
+
+| Regra | Linhas Violadas | % do Escopo | Ação Aplicada |
+| :--- | :---: | :---: | :--- |
+| **DQ-01** (chave/versão nula ou duplicada) | 0 | 0,0% | Falharia o Job se `> 0` |
+| **DQ-02** (marcador `'.'` do FRED) | **324** (323 `DEXBZUS` + 1 `CPIAUCSL`) | 3,5659% | Marcadas (`FERIADO_SEM_COTACAO`, `is_valid_value = false`) |
+| **DQ-03** (data no futuro) | 0 | 0,0% | Removidas antes do `MERGE` |
+| **DQ-04** (domínio numérico plausível) | 0 | 0,0% | Marcadas se fora da faixa |
+
+Distribuição final na tabela `fred_macro.silver.fred_observacoes`: **8.762** linhas válidas (`is_valid_value = true`: 7.998 `DEXBZUS`, 383 `FEDFUNDS`, 381 `CPIAUCSL`) e **324** linhas marcadas com `FERIADO_SEM_COTACAO` (total **9.086**).
+
+### 5.4 Prova de Idempotência (`DESCRIBE HISTORY` da Silver)
+
+| Versão Delta | Execução | `numSourceRows` | `numTargetRowsInserted` | `numTargetRowsUpdated` | `numTargetRowsDeleted` |
+| :---: | :--- | :---: | :---: | :---: | :---: |
+| **1** | 1º `MERGE` (carga inicial) | 9.086 | **9.086** | 0 | 0 |
+| **2** | 2º `MERGE` (reexecução idêntica) | 9.086 | **0** | **0** | **0** |
+
+### 5.5 Gold — Conferência Matemática contra a Silver e Síntese de Negócio
+
+- **Gold 1 (`fred_resumo_anual_series`):**
+  - Linhas válidas: Silver `8.762` vs. Gold `8.762` (`diff = 0`)
+  - Feriados/ausências marcadas: Silver `324` vs. Gold `324` (`diff = 0`)
+  - Soma total dos valores: Silver `109791.26830000003` vs. Gold `109791.26830000005` (`diff_abs = 2.91e-11`, apenas arredondamento IEEE-754)
+- **Gold 2 (`fred_cambio_vs_juros_eua_mensal`):**
+  - Cotações válidas `DEXBZUS`: Silver `7.998` vs. Gold `7.998` (`diff = 0`)
+  - Soma das cotações `DEXBZUS`: Silver `23367.509300000056` vs. Gold `23367.509300000012` (`diff_abs = 4.37e-11`)
+
+**Resultado observado por regime de juros dos EUA (`FEDFUNDS`) na Gold 2:**
+
+| Regime de Juros EUA | Meses Observados | Câmbio Médio (BRL/USD) | Volatilidade Média Mensal | Inflação EUA 12m Média (%) |
+| :--- | :---: | :---: | :---: | :---: |
+| **Alto (>=4,5%)** | 118 | 2,1759 | 0,0262 | 2,78% |
+| **Baixo (<2%)** | 192 | 3,0587 | 0,0545 | 2,12% |
+| **Moderado (2% a 4,5%)** | 73 | 3,7978 | 0,0531 | 3,47% |
+
+---
+
+## 6. Como Reproduzir e Executar no Databricks Free Edition
 
 ### Passo 1 — Cadastrar a chave do FRED no Databricks Secrets (sem gravar em arquivos)
 
@@ -116,7 +178,7 @@ databricks secrets put-secret fred_secrets api_key -p dev
 ### Passo 2 — Conectar o repositório no Databricks via Git Folder
 
 ```bash
-databricks repos create https://github.com/BestWi11/databricks-fred-medallion.git github --path /Workspace/Users/<seu_email>/databricks-fred-medallion -p dev
+databricks repos create https://github.com/BestWi11/databricks-fred-medallion.git gitHub -p dev
 ```
 *(Ou pela UI do Databricks: **Workspace → Create → Git folder** informando a URL do repositório.)*
 
@@ -138,7 +200,7 @@ databricks bundle run fred_medallion_job -p dev
 
 ---
 
-## 6. Estrutura do Repositório
+## 7. Estrutura do Repositório
 
 ```text
 .
