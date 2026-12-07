@@ -1,0 +1,29 @@
+bundle:
+  name: fred-medallion-pipeline
+
+include:
+  - resources/*.yml
+
+variables:
+  catalog:
+    description: "Catálogo do Unity Catalog para o pipeline FRED"
+    default: "fred_macro"
+  secret_scope:
+    description: "Nome do Databricks Secret Scope com a chave da API FRED"
+    default: "fred_secrets"
+  secret_key:
+    description: "Nome da chave dentro do Secret Scope"
+    default: "api_key"
+  start_date:
+    description: "Data mínima de escopo na Silver (início do Plano Real)"
+    default: "1995-01-01"
+  page_limit:
+    description: "Tamanho de página na extração paginada do FRED"
+    default: "5000"
+
+targets:
+  dev:
+    mode: development
+    default: true
+    workspace:
+      host: https://dbc-d5c1e7be-7552.cloud.databricks.com

@@ -1,0 +1,108 @@
+resources:
+  jobs:
+    fred_medallion_job:
+      name: "[${bundle.target}] FRED Medallion Pipeline (Landing -> Bronze -> Silver -> Gold)"
+      description: "Pipeline completo da API FRED até a Gold no Databricks Free Edition (Serverless)."
+      max_concurrent_runs: 1
+
+      parameters:
+        - name: catalog
+          default: ${var.catalog}
+        - name: secret_scope
+          default: ${var.secret_scope}
+        - name: secret_key
+          default: ${var.secret_key}
+        - name: start_date
+          default: ${var.start_date}
+        - name: page_limit
+          default: ${var.page_limit}
+
+      tasks:
+        - task_key: setup_catalogo
+          notebook_task:
+            notebook_path: ../notebooks/00_setup_catalogo.py
+            base_parameters:
+              catalog: "{{job.parameters.catalog}}"
+
+        - task_key: landing_dexbzus
+          depends_on:
+            - task_key: setup_catalogo
+          notebook_task:
+            notebook_path: ../notebooks/01_landing_extracao.py
+            base_parameters:
+              catalog: "{{job.parameters.catalog}}"
+              series_id: "DEXBZUS"
+              secret_scope: "{{job.parameters.secret_scope}}"
+              secret_key: "{{job.parameters.secret_key}}"
+              page_limit: "{{job.parameters.page_limit}}"
+
+        - task_key: landing_fedfunds
+          depends_on:
+            - task_key: setup_catalogo
+          notebook_task:
+            notebook_path: ../notebooks/01_landing_extracao.py
+            base_parameters:
+              catalog: "{{job.parameters.catalog}}"
+              series_id: "FEDFUNDS"
+              secret_scope: "{{job.parameters.secret_scope}}"
+              secret_key: "{{job.parameters.secret_key}}"
+              page_limit: "{{job.parameters.page_limit}}"
+
+        - task_key: landing_cpiaucsl
+          depends_on:
+            - task_key: setup_catalogo
+          notebook_task:
+            notebook_path: ../notebooks/01_landing_extracao.py
+            base_parameters:
+              catalog: "{{job.parameters.catalog}}"
+              series_id: "CPIAUCSL"
+              secret_scope: "{{job.parameters.secret_scope}}"
+              secret_key: "{{job.parameters.secret_key}}"
+              page_limit: "{{job.parameters.page_limit}}"
+
+        - task_key: bronze_dexbzus
+          depends_on:
+            - task_key: landing_dexbzus
+          notebook_task:
+            notebook_path: ../notebooks/02_bronze_ingestao.py
+            base_parameters:
+              catalog: "{{job.parameters.catalog}}"
+              series_id: "DEXBZUS"
+
+        - task_key: bronze_fedfunds
+          depends_on:
+            - task_key: landing_fedfunds
+          notebook_task:
+            notebook_path: ../notebooks/02_bronze_ingestao.py
+            base_parameters:
+              catalog: "{{job.parameters.catalog}}"
+              series_id: "FEDFUNDS"
+
+        - task_key: bronze_cpiaucsl
+          depends_on:
+            - task_key: landing_cpiaucsl
+          notebook_task:
+            notebook_path: ../notebooks/02_bronze_ingestao.py
+            base_parameters:
+              catalog: "{{job.parameters.catalog}}"
+              series_id: "CPIAUCSL"
+
+        - task_key: silver_observacoes
+          depends_on:
+            - task_key: bronze_dexbzus
+            - task_key: bronze_fedfunds
+            - task_key: bronze_cpiaucsl
+          notebook_task:
+            notebook_path: ../notebooks/03_silver_transformacao.py
+            base_parameters:
+              catalog: "{{job.parameters.catalog}}"
+              series_ids: "DEXBZUS,FEDFUNDS,CPIAUCSL"
+              start_date: "{{job.parameters.start_date}}"
+
+        - task_key: gold_indicadores
+          depends_on:
+            - task_key: silver_observacoes
+          notebook_task:
+            notebook_path: ../notebooks/04_gold_agregacoes.py
+            base_parameters:
+              catalog: "{{job.parameters.catalog}}"
