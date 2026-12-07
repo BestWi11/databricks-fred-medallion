@@ -1,0 +1,22 @@
+# Databricks Asset Bundles / cache local
+.databricks/
+
+# Segredos e variáveis de ambiente (nunca versionar chaves)
+.env
+.env.*
+*.key
+*.pem
+secrets.*
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+
+# Sistema operacional e editores
+.DS_Store
+.idea/
+.vscode/
